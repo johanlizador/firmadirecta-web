@@ -1,0 +1,8 @@
+.DS_Store
+*.pdf
+node_modules/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+.wrangler/

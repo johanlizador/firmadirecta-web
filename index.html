@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#f4f6f4">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob:; connect-src 'self' blob: https://0.peerjs.com wss://0.peerjs.com https://*.workers.dev http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>FirmaDirecta · Documentos y firmas</title>
+<link rel="stylesheet" href="./styles.css">
+<script defer src="./vendor/pdf-lib.min.js"></script>
+<script defer src="./vendor/peerjs.min.js"></script>
+<script type="module" src="./app.js?v=2.0.0"></script>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="./" aria-label="FirmaDirecta inicio"><span class="brand-mark" aria-hidden="true"> <svg viewBox="0 0 32 32" fill="none"><path d="M6 22c5-2 7-9 10-11 3-2 4 1 2 4l-4 6 8-4c2-1 3 0 3 2l-1 3M5 26h22" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Firma<span class="brand-accent">Directa</span></span></a><span class="local"><span class="dot"></span> Procesamiento local</span></header>
+<main id="app" aria-live="off">
+<section id="home" class="screen home">
+  <div class="hero"><div class="eyebrow">FIRMA DE DOCUMENTOS</div><h1>Prepara un documento.<br>Envíalo para firmar.</h1><p>La otra persona podrá leerlo, firmar con el dedo y descargar su PDF. No necesita una cuenta.</p></div>
+  <div class="choice-grid">
+    <button id="new-letter" class="choice"><span class="choice-icon"> <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M13 3v6h6M8 13h8M8 17h5"/><path d="m15 5 3-3 4 4-3 3"/></svg></span><h2>Redactar una carta</h2><p>Escribe el contenido y comparte un enlace con el documento preparado.</p><span class="choice-link">Crear carta →</span></button>
+    <button id="new-pdf" class="choice"><span class="choice-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM13 3v6h7M12 17v-6m-3 3 3-3 3 3"/></svg></span><h2>Cargar un PDF</h2><p>Conserva el diseño original, coloca los campos de firma y comparte el documento.</p><span class="choice-link">Elegir PDF →</span></button>
+  </div>
+  <div class="privacy-note"><strong>Tu documento no se guarda en GitHub.</strong> Envía un enlace privado al firmante. El PDF viaja cifrado entre ambos navegadores.</div>
+</section>
+
+<section id="letter" class="screen narrow" hidden>
+  <button class="back" data-home>← Inicio</button>
+  <h1>Redactar carta</h1><p class="muted">Puedes cambiar todo el texto de la plantilla.</p>
+  <form id="letter-form" class="panel form-stack">
+    <label>Título<input id="letter-title" maxlength="120" required value="CARTA DE REFERENCIA PERSONAL"></label>
+    <div class="form-row"><label>Ciudad<input id="letter-city" maxlength="70" placeholder="Caracas"></label><label>Fecha<input type="date" id="letter-date"></label></div>
+    <label>Texto de la carta<textarea id="letter-body" rows="10" maxlength="10000" required>A quien pueda interesar:
+
+Por medio de la presente, hago constar que conozco a [nombre completo] desde hace [tiempo], y que durante este período ha demostrado ser una persona responsable, honesta y de buena conducta.
+
+Se expide la presente a solicitud de la parte interesada.</textarea></label>
+    <label>Nombre del firmante (opcional)<input id="letter-person" maxlength="100" placeholder="Nombre y apellido"></label>
+    <button class="primary" type="submit">Preparar documento →</button>
+  </form>
+</section>
+
+<section id="editor" class="screen workspace" hidden>
+  <div class="workhead"><div><button class="back" id="editor-back">← Volver</button><h1>Preparar documento</h1><span id="editor-name" class="muted"></span></div><div class="actions"><button class="secondary" id="download-original">Descargar PDF</button><button class="primary" id="share-request">Enviar para firmar <span aria-hidden="true">→</span></button></div></div>
+  <div class="workgrid">
+    <aside class="panel tools">
+      <h2>Campos</h2><p class="muted small">Elige un campo y pulsa sobre la página. Puedes arrastrarlo o ajustar su tamaño.</p>
+      <div class="toolgrid">
+        <button data-tool="signature" class="field-tool"><span>✒</span> Firma</button>
+        <button data-tool="name" class="field-tool"><span>Ab</span> Nombre</button>
+        <button data-tool="id" class="field-tool"><span>#</span> Cédula</button>
+        <button data-tool="date" class="field-tool"><span>▦</span> Fecha</button>
+        <button data-tool="text" class="field-tool"><span>T</span> Texto</button>
+      </div>
+      <div id="tool-status" class="tool-status" role="status">Selecciona un campo para comenzar.</div>
+      <hr><h3>Campos colocados <span id="field-count" class="count">0</span></h3><div id="field-list" class="field-list"></div>
+      <div class="privacy-note small">Los campos se colocan sobre el PDF, sin modificar su contenido original.</div>
+    </aside>
+    <div id="editor-doc" class="document-stage" aria-label="Vista previa del documento"></div>
+  </div>
+</section>
+
+<section id="live-host" class="screen narrow" hidden>
+  <h1>Enviar para firmar</h1>
+  <p class="muted" id="live-host-file"></p>
+  <div class="panel form-stack">
+    <div class="live-status-row"><span class="dot"></span><strong id="live-host-status" role="status">Esperando al firmante…</strong></div>
+    <div class="live-invite" id="live-invite"><p class="muted small">Envía este enlace privado. El PDF comenzará a enviarse en cuanto la otra persona se conecte.</p><label>Enlace de firma<div id="live-link" class="link-box"></div></label><button id="live-copy" class="primary full">Copiar enlace</button><button id="live-wa" class="secondary full">Enviar por WhatsApp</button></div>
+    <button id="live-host-reconnect" class="secondary full" hidden>Reconectar sala</button>
+    <div class="live-transfer" id="live-host-transfer" hidden><progress id="live-host-progress" value="0" max="100" aria-label="Progreso de transferencia"></progress><p id="live-host-progress-label" class="small muted"></p></div>
+    <button id="live-retry-original" class="secondary full" hidden>Reintentar envío del PDF</button>
+    <div id="live-result" class="live-complete" hidden><h2>✓ Documento firmado recibido</h2><p class="small">Se ha verificado la integridad del archivo recibido. Revísalo y guarda una copia.</p><button id="live-download" class="primary full">Descargar PDF firmado</button></div>
+    <p class="small muted">Mantén esta pestaña abierta y tu dispositivo conectado hasta recibir el documento firmado. El enlace da acceso al documento: no lo reenvíes a otras personas.</p>
+    <button id="live-close" class="secondary full">Cerrar sesión</button>
+  </div>
+</section>
+
+<section id="live-guest" class="screen narrow" hidden>
+ <h1>Recibir documento</h1>
+ <p class="muted">No necesitas descargar ni subir nada para comenzar.</p>
+ <div class="panel form-stack">
+  <div class="live-status-row"><span class="dot"></span><strong role="status" id="live-guest-status">Conectando…</strong></div>
+  <div id="live-guest-transfer" class="live-transfer" hidden><progress id="live-guest-progress" value="0" max="100" aria-label="Progreso de recepción"></progress><p id="live-guest-progress-label" class="small muted"></p></div>
+  <button id="live-guest-retry" class="primary full" hidden>Volver a conectar</button>
+  <p class="small muted">Cuando termine la carga, aparecerá el documento para firmarlo.</p>
+  <button id="live-guest-leave" class="back">Salir</button>
+ </div>
+</section>
+
+<section id="signer" class="screen signer" hidden>
+  <div class="sign-head"><div><div class="eyebrow">SOLICITUD DE FIRMA</div><h1>Revisa y firma</h1><p id="sign-name" class="muted"></p></div><div class="status-pill" id="sign-progress">0 de 0 campos</div></div>
+  <div id="live-sign-banner" class="privacy-note" hidden><strong>Firma en vivo.</strong> <span id="live-sign-status">El PDF se enviará automáticamente al remitente cuando firmes.</span></div><div id="sign-file-needed" class="panel file-needed" hidden><h2 id="needed-title">Selecciona el PDF que recibiste</h2><p id="needed-message">Abre el archivo que te envió la otra persona. Se comprobará que sea el documento correcto.</p><button id="select-received" class="primary">Elegir PDF del teléfono</button></div>
+  <div id="sign-doc" class="document-stage" hidden></div>
+  <div id="sign-bottom" class="sign-bottom" hidden><div class="sign-bottom-inner"><div><strong id="sign-bottom-text">Firma en los recuadros señalados.</strong><div class="muted small" id="sign-hint">Toca un campo para completarlo.</div></div><button id="next-field" class="primary">Ir al siguiente campo ↓</button></div><div id="confirm-wrap" hidden><label class="checkline"><input type="checkbox" id="consent"> He leído el documento y confirmo que deseo firmarlo.</label><button id="finish-sign" class="primary full" disabled>Firmar y finalizar</button></div></div>
+</section>
+
+<section id="done" class="screen narrow" hidden>
+  <div class="panel done-panel"><div class="success-icon">✓</div><h1>Documento firmado</h1><p class="muted" id="done-message">Tu PDF está listo. Descárgalo o compártelo con quien te lo solicitó.</p><div id="live-done-transfer" class="live-transfer" hidden><progress id="live-done-progress" value="0" max="100" aria-label="Progreso de envío del PDF firmado"></progress><p id="live-done-progress-label" class="small muted"></p></div><button id="live-retry-signed" class="secondary full" hidden>Reintentar envío al remitente</button><button id="download-signed" class="primary full">Descargar PDF firmado</button><button id="share-signed" class="secondary full">Compartir documento</button><p class="small muted" id="done-note">El archivo permanece en este dispositivo. Envíalo tú a la persona que te pidió la firma.</p><button id="return-sign" class="back">← Volver al documento</button></div>
+</section>
+<section id="fatal" class="screen narrow" hidden><div class="panel"><h1>No se pudo abrir el documento</h1><p id="fatal-text"></p><button class="primary" data-home>Ir al inicio</button></div></section>
+</main>
+<footer>FirmaDirecta · Firma en el dispositivo</footer>
+<input type="file" id="pdf-file" accept="application/pdf,.pdf" hidden>
+<input type="file" id="received-file" accept="application/pdf,.pdf" hidden>
+<dialog id="value-dialog"><div class="dialog-head"><h2 id="value-title">Tu firma</h2><button class="icon-button" data-close aria-label="Cerrar">×</button></div><div id="signature-area" hidden><p class="muted">Dibuja tu firma dentro del recuadro.</p><div class="pad-wrap"><canvas id="signature-pad" aria-label="Área para dibujar tu firma"></canvas><span id="pad-placeholder">Firma aquí</span></div><div class="pad-actions"><button id="pad-undo" class="secondary">Deshacer</button><button id="pad-clear" class="secondary">Borrar</button></div></div><div id="text-area" hidden><label id="value-label">Completa este campo<input id="value-input" maxlength="120" autocomplete="off"></label></div><div class="dialog-actions"><button class="secondary" data-close>Cancelar</button><button id="save-value" class="primary">Confirmar</button></div><div class="dialog-status" role="status" hidden></div></dialog>
+<div id="toast" role="status" hidden></div>
+<div id="busy" class="busy" hidden><div class="spinner"></div><p id="busy-text">Preparando documento…</p></div>
+</body></html>
