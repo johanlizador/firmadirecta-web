@@ -233,18 +233,128 @@ async function startRequest(){
 async function signerReady(){if(state.fields.some(f=>f.page>=state.pdf.numPages))throw new Error('Los campos no coinciden con las páginas del PDF.');$('sign-file-needed').hidden=true;await renderDoc('sign');$('sign-bottom').hidden=false;updateProgress()}
 function updateProgress(){const n=state.values.size,total=state.fields.length;const complete=n===total;$('sign-progress').textContent=`${n} de ${total} campos`;$('sign-bottom-text').textContent=complete?'Todos los campos están completos.':'Firma en los recuadros señalados.';$('sign-hint').textContent=complete?'Confirma para generar tu documento.':'Toca un campo para completarlo.';$('next-field').hidden=complete;$('confirm-wrap').hidden=!complete;$('finish-sign').disabled=!complete||!$('consent').checked}
 function nextField(){const f=state.fields.find(x=>!state.values.has(x.id));if(f){const el=$('sign-doc').querySelector(`[data-field="${f.id}"]`);el?.scrollIntoView({behavior:'smooth',block:'center'});el?.focus({preventScroll:true})}}
-const canvas=$('signature-pad'),ctx=canvas.getContext('2d');let drawing=false,pointer=null;
-function fitPad(){const r=canvas.getBoundingClientRect(),ratio=Math.min(devicePixelRatio||1,3);canvas.width=Math.round(r.width*ratio);canvas.height=Math.round(r.height*ratio);drawPad()}
-function drawPad(){ctx.clearRect(0,0,canvas.width,canvas.height);ctx.strokeStyle='#142c45';ctx.fillStyle='#142c45';ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=Math.max(2,canvas.height*.014);for(const stroke of state.strokes){if(!stroke.length)continue;ctx.beginPath();ctx.moveTo(stroke[0].x*canvas.width,stroke[0].y*canvas.height);for(const p of stroke.slice(1))ctx.lineTo(p.x*canvas.width,p.y*canvas.height);if(stroke.length===1){ctx.arc(stroke[0].x*canvas.width,stroke[0].y*canvas.height,ctx.lineWidth/2,0,Math.PI*2);ctx.fill()}else ctx.stroke()}$('pad-placeholder').hidden=state.strokes.length>0}
-function point(e){const r=canvas.getBoundingClientRect();return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)}}
-canvas.addEventListener('pointerdown',e=>{if(pointer!==null||e.button!==0&&e.pointerType==='mouse')return;e.preventDefault();pointer=e.pointerId;drawing=true;canvas.setPointerCapture(pointer);state.strokes.push([point(e)]);drawPad()});
-canvas.addEventListener('pointermove',e=>{if(!drawing||pointer!==e.pointerId)return;e.preventDefault();const points=e.getCoalescedEvents?.()??[e];state.strokes.at(-1).push(...(points.length?points:[e]).map(point));drawPad()});
-for(const ev of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(ev,e=>{if(e.pointerId===pointer){drawing=false;pointer=null}});
-new ResizeObserver(()=>{if(!$('signature-area').hidden&&$('value-dialog').open)fitPad()}).observe(canvas);
+const canvas=$('signature-pad'),ctx=canvas.getContext('2d');
+const valueDialog=$('value-dialog'),padWrap=canvas.parentElement;
+let activeContact=null;
+const signing=()=>valueDialog.open&&!$('signature-area').hidden;
+const preventNative=e=>{if(e.cancelable)e.preventDefault()};
+function inkStyle(){
+ ctx.strokeStyle=ctx.fillStyle='#142c45';ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=Math.max(2,canvas.height*.014)
+}
+function inkDot(p){
+ ctx.beginPath();ctx.arc(p.x*canvas.width,p.y*canvas.height,ctx.lineWidth/2,0,Math.PI*2);ctx.fill()
+}
+function inkLine(from,points){
+ if(!points.length)return;ctx.beginPath();ctx.moveTo(from.x*canvas.width,from.y*canvas.height);
+ for(const p of points)ctx.lineTo(p.x*canvas.width,p.y*canvas.height);ctx.stroke()
+}
+function drawPad(){
+ ctx.clearRect(0,0,canvas.width,canvas.height);inkStyle();
+ for(const stroke of state.strokes){if(!stroke.length)continue;if(stroke.length===1)inkDot(stroke[0]);else inkLine(stroke[0],stroke.slice(1))}
+ $('pad-placeholder').hidden=state.strokes.length>0
+}
+function fitPad(force=false){
+ const r=canvas.getBoundingClientRect();if(!r.width||!r.height)return;
+ const ratio=Math.min(devicePixelRatio||1,3),w=Math.round(r.width*ratio),h=Math.round(r.height*ratio);
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;force=true}
+ if(activeContact)activeContact.rect=r;
+ if(force)drawPad()
+}
+function padPoint(e,r){
+ return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)}
+}
+function beginContact(source,id,type,event){
+ const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;
+ // Keep one continuous stroke per contact. No timer or deferred reset.
+ const stroke=[padPoint(event,rect)];
+ activeContact={source,id,type,stroke,rect};
+ state.strokes.push(stroke);inkStyle();inkDot(stroke[0]);$('pad-placeholder').hidden=true;
+}
+function extendContact(events){
+ const contact=activeContact;if(!contact)return;
+ const stroke=contact.stroke,from=stroke[stroke.length-1],points=[];let last=from;
+ for(const event of events){
+  if(!Number.isFinite(event.clientX)||!Number.isFinite(event.clientY))continue;
+  const p=padPoint(event,contact.rect);
+  if(p.x===last.x&&p.y===last.y)continue;
+  points.push(p);last=p;
+ }
+ if(points.length){stroke.push(...points);inkLine(from,points)}
+}
+function endContact(event=null){
+ const contact=activeContact;if(!contact)return;
+ if(event)extendContact([event]);
+ // Reset before releasePointerCapture, because lostpointercapture may fire
+ // as the next stroke is starting.
+ activeContact=null;
+ if(contact.source==='pointer'){
+  try{if(canvas.hasPointerCapture(contact.id))canvas.releasePointerCapture(contact.id)}catch{}
+ }
+}
+canvas.addEventListener('pointerdown',e=>{
+ if(!signing()||e.button!==0)return;preventNative(e);
+ if(activeContact){
+  // Some mobile browsers omit a release/cancel when a native gesture takes over.
+  // A fresh primary contact of the same input type must never wait for it.
+  if(activeContact.source!=='pointer'||(activeContact.id!==e.pointerId&&!(e.isPrimary&&activeContact.type===e.pointerType)))return;
+  endContact();
+ }
+ beginContact('pointer',e.pointerId,e.pointerType,e);
+ try{canvas.setPointerCapture(e.pointerId)}catch{}
+},{passive:false});
+canvas.addEventListener('pointermove',e=>{
+ if(activeContact?.source!=='pointer'||activeContact.id!==e.pointerId)return;
+ preventNative(e);if(e.pointerType==='mouse'&&e.buttons===0){endContact();return}
+ let events=[];try{events=e.getCoalescedEvents?.()||[]}catch{}
+ // Safari can return an empty list; include the dispatched event in either case.
+ extendContact([...events,e])
+},{passive:false});
+window.addEventListener('pointerup',e=>{
+ if(activeContact?.source==='pointer'&&activeContact.id===e.pointerId){preventNative(e);endContact(e)}
+},{capture:true,passive:false});
+window.addEventListener('pointercancel',e=>{
+ if(activeContact?.source==='pointer'&&activeContact.id===e.pointerId)endContact()
+},true);
+canvas.addEventListener('lostpointercapture',e=>{
+ if(activeContact?.source==='pointer'&&activeContact.id===e.pointerId&&!canvas.hasPointerCapture(e.pointerId))endContact()
+});
+// Explicit non-passive native touch handlers suppress iOS text loupe,
+// callout, scrolling, long-press and synthesized clicks over the canvas.
+// Touch-only fallback is also used if the browser missed pointerdown.
+padWrap.addEventListener('touchstart',e=>{
+ if(!signing())return;preventNative(e);
+ if(!activeContact&&e.changedTouches.length){const t=e.changedTouches[0];beginContact('touch',t.identifier,'touch',t)}
+},{passive:false});
+padWrap.addEventListener('touchmove',e=>{
+ if(!signing())return;preventNative(e);
+ if(activeContact?.source==='touch'){
+  const t=[...e.changedTouches].find(t=>t.identifier===activeContact.id);if(t)extendContact([t])
+ }
+},{passive:false});
+function finishTouch(e){
+ if(!signing())return;preventNative(e);const contact=activeContact;if(!contact)return;
+ if(contact.source==='touch'){
+  const t=[...e.changedTouches].find(t=>t.identifier===contact.id);if(t)endContact(e.type==='touchend'?t:null)
+ }else if(contact.type!=='mouse'&&e.touches.length===0){
+  // Recovery if pointerup was omitted. Next touch starts immediately.
+  const t=e.changedTouches[0];endContact(e.type==='touchend'&&t?t:null)
+ }
+}
+padWrap.addEventListener('touchend',finishTouch,{passive:false});
+padWrap.addEventListener('touchcancel',finishTouch,{passive:false});
+for(const event of ['contextmenu','selectstart','dragstart','gesturestart','gesturechange']){
+ valueDialog.addEventListener(event,e=>{if(signing())preventNative(e)},{capture:true,passive:false})
+}
+window.addEventListener('blur',()=>endContact());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)endContact()});
+valueDialog.addEventListener('close',()=>{endContact();valueDialog.classList.remove('signature-mode')});
+const resizePad=()=>{if(signing())fitPad()};
+if(typeof ResizeObserver==='function')new ResizeObserver(resizePad).observe(canvas);
+window.addEventListener('resize',resizePad);
 function signatureImage(){if(!state.strokes.some(s=>s.length>1))throw new Error('Dibuja tu firma antes de confirmar.');const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;let left=canvas.width,right=0,top=canvas.height,bottom=0;for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){if(pixels[(y*canvas.width+x)*4+3]>10){left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y)}}if(right-left<6||bottom-top<2)throw new Error('Dibuja una firma más amplia.');const pad=5;const c=document.createElement('canvas');c.width=right-left+1+pad*2;c.height=bottom-top+1+pad*2;c.getContext('2d').drawImage(canvas,left,top,right-left+1,bottom-top+1,pad,pad,right-left+1,bottom-top+1);return c.toDataURL('image/png')}
-function openValue(f){state.activeField=f;const isSig=f.type==='signature';$('value-title').textContent=isSig?'Dibuja tu firma':TYPES[f.type];$('signature-area').hidden=!isSig;$('text-area').hidden=isSig;state.strokes=[];drawing=false;pointer=null;
+function openValue(f){state.activeField=f;const isSig=f.type==='signature';$('value-title').textContent=isSig?'Dibuja tu firma':TYPES[f.type];$('signature-area').hidden=!isSig;$('text-area').hidden=isSig;endContact();state.strokes=[];valueDialog.classList.toggle('signature-mode',isSig);
  if(!isSig){$('value-input').type=f.type==='date'?'date':'text';$('value-input').placeholder=f.type==='name'?'Nombre y apellido':f.type==='id'?'Número de cédula':'Escribe aquí';$('value-input').value=state.values.get(f.id)||(f.type==='date'?localDate():'')} 
- $('value-dialog').showModal();if(isSig){fitPad();if(state.values.has(f.id))$('value-title').textContent='Redibujar firma'}else $('value-input').focus()
+ $('value-dialog').showModal();if(isSig){window.getSelection()?.removeAllRanges();fitPad(true);if(state.values.has(f.id))$('value-title').textContent='Redibujar firma'}else $('value-input').focus()
 }
 function fieldGeometry(f,viewport){const pt=(x,y)=>viewport.convertToPdfPoint(x*viewport.width,y*viewport.height);const a=pt(f.x,f.y+f.h),b=pt(f.x+f.w,f.y+f.h),c=pt(f.x,f.y);const w=Math.hypot(b[0]-a[0],b[1]-a[1]),h=Math.hypot(c[0]-a[0],c[1]-a[1]);return {a,w,h,u:[(b[0]-a[0])/w,(b[1]-a[1])/w],v:[(c[0]-a[0])/h,(c[1]-a[1])/h],angle:Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI}}
 async function buildSigned(){
@@ -273,8 +383,8 @@ document.querySelectorAll('[data-tool]').forEach(b=>b.onclick=()=>setTool(state.
 $('select-received').onclick=()=>$('received-file').click();
 $('received-file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;busy('Comprobando el documento…');try{const bytes=await readFile(f);if(await hash(bytes)!==state.request.sha)throw new Error('Este PDF no coincide con el que preparó el remitente. Selecciona el archivo original sin cambios.');await openPDF(bytes);await signerReady()}catch(e){toast(e.message);$('sign-file-needed').hidden=false;$('sign-doc').hidden=true;$('sign-bottom').hidden=true}finally{unbusy()}};
 $('next-field').onclick=nextField;$('consent').onchange=updateProgress;
-$('pad-clear').onclick=()=>{state.strokes=[];drawPad()};$('pad-undo').onclick=()=>{state.strokes.pop();drawPad()};
-$('save-value').onclick=()=>{try{const f=state.activeField;let val;if(f.type==='signature')val=signatureImage();else{val=$('value-input').value.trim();if(!val)throw new Error('Completa el campo.')}state.values.set(f.id,val);$('consent').checked=false;state.signed=null;$('value-dialog').close();paintFields('sign');updateProgress()}catch(e){toast(e.message)}};
+$('pad-clear').onclick=()=>{endContact();state.strokes=[];drawPad()};$('pad-undo').onclick=()=>{endContact();state.strokes.pop();drawPad()};
+$('save-value').onclick=()=>{try{const f=state.activeField;let val;if(f.type==='signature'){endContact();val=signatureImage();}else{val=$('value-input').value.trim();if(!val)throw new Error('Completa el campo.')}state.values.set(f.id,val);$('consent').checked=false;state.signed=null;$('value-dialog').close();paintFields('sign');updateProgress()}catch(e){toast(e.message)}};
 $('finish-sign').onclick=async()=>{if(!$('consent').checked||state.values.size!==state.fields.length)return;busy('Incorporando firmas al PDF…');try{state.signed=await buildSigned();show('done');if(state.kind==='live')sendLiveSigned()}catch(e){toast(e.message)}finally{unbusy()}};
 $('download-signed').onclick=()=>{if(state.signed)download(state.signed,signedName())};
 $('share-signed').onclick=async()=>{if(!state.signed)return;const file=new File([state.signed],signedName(),{type:'application/pdf'});try{if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:'Documento firmado'})}else{download(state.signed,signedName());toast('PDF descargado. Adjunta el archivo desde WhatsApp.')}}catch(e){if(e.name!=='AbortError'){download(state.signed,signedName());toast('Adjunta el PDF descargado en WhatsApp.')}}};
